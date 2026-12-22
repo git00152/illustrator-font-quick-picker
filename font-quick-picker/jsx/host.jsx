@@ -8,16 +8,18 @@ function fqp_count() {
     return String(app.textFonts.length);
 }
 
-// Cheap change check: the count plus the PostScript names of the first and last few
-// fonts, so a font swapped for another (same count) is noticed too. "<count>|<names>"
+// Cheap change check: the count plus the PostScript names of about 40 fonts spread evenly
+// over the list, and the last one. The list is sorted, so a font swapped for another
+// (same count) shifts the ones in between. "<count>|<names>"
 function fqp_sig() {
     var tf = app.textFonts;
     var n = tf.length;
+    var step = Math.max(1, Math.floor(n / 40));
     var a = [];
-    for (var i = 0; i < n; i++) {
-        if (i === 3 && n > 6) i = n - 3;
+    for (var i = 0; i < n; i += step) {
         try { a.push(tf[i].name); } catch (e) { a.push("?"); }
     }
+    if (n) { try { a.push(tf[n - 1].name); } catch (e2) {} }
     return n + "|" + a.join(",");
 }
 
@@ -138,67 +140,99 @@ function fqp_selText() {
     }
 }
 
+// Draws `text` in each font in doc and captures it as a transparent PNG.
+// Returns the number of images written.
+function fqp_drawPreviews(doc, text, size, res, gray, items) {
+    var done = 0;
+    var ink = new RGBColor();
+    ink.red = gray; ink.green = gray; ink.blue = gray;
+    var opts = new ImageCaptureOptions();
+    opts.antiAliasing = true;
+    opts.transparency = true;
+    opts.resolution = res;
+    for (var i = 0; i < items.length; i++) {
+        var tf = null;
+        try {
+            tf = doc.textFrames.add();
+            tf.contents = text;
+            var ca = tf.textRange.characterAttributes;
+            ca.textFont = app.textFonts.getByName(items[i][0]);
+            ca.size = size;
+            ca.fillColor = ink;
+            var b = tf.visibleBounds;   // [left, top, right, bottom]
+            var png = new File(items[i][1]);
+            doc.imageCapture(png, [b[0] - 2, b[1] + 2, b[2] + 2, b[3] - 2], opts);
+            if (png.exists && png.length > 0) done++;
+        } catch (e) {
+            // font missing or capture failed: the panel shows it as unavailable
+        }
+        if (tf) { try { tf.remove(); } catch (e2) {} }
+    }
+    return done;
+}
+
 // Renders previews for fonts the panel cannot draw itself (Adobe Fonts available only
-// to Adobe apps, composite fonts): Illustrator sets `text` in each font in a temporary
-// document and captures it as a transparent PNG. items: [[postScriptName, pngPath], ...]
-// The temporary document is closed unsaved and the previous document is re-activated.
+// to Adobe apps, composite fonts). items: [[postScriptName, pngPath], ...]
 // res: capture resolution in ppi (72 x the panel's device pixel ratio), so the PNG is
 // shown 1:1 without resampling. Returns "OK:<rendered count>".
 // gray: text color 0-255, matching the panel theme (no recoloring in the panel).
+//
+// The temporary document has no window, so the user's document stays on screen.
+// addDocumentNoUI / closeNoUI are undocumented (checked in Illustrator 31.0.1). It is
+// not in app.documents, always uses the "Web" (RGB) preset, and app.redraw() is
+// reported to crash Illustrator while it is open. Where it yields no image, an ordinary
+// document is used: its window shows for a moment, then the previous one is re-activated.
 function fqp_render(text, size, res, gray, items) {
-    var prev = app.documents.length ? app.activeDocument : null;
     var oldLevel = app.userInteractionLevel;
     var doc = null, done = 0;
     app.userInteractionLevel = UserInteractionLevel.DONTDISPLAYALERTS;
     try {
-        doc = app.documents.add(DocumentColorSpace.RGB, 2000, 400);
-        var ink = new RGBColor();
-        ink.red = gray; ink.green = gray; ink.blue = gray;
-        var opts = new ImageCaptureOptions();
-        opts.antiAliasing = true;
-        opts.transparency = true;
-        opts.resolution = res;
-        for (var i = 0; i < items.length; i++) {
-            var tf = null;
-            try {
-                tf = doc.textFrames.add();
-                tf.contents = text;
-                var ca = tf.textRange.characterAttributes;
-                ca.textFont = app.textFonts.getByName(items[i][0]);
-                ca.size = size;
-                ca.fillColor = ink;
-                var b = tf.visibleBounds;   // [left, top, right, bottom]
-                doc.imageCapture(new File(items[i][1]), [b[0] - 2, b[1] + 2, b[2] + 2, b[3] - 2], opts);
-                done++;
-            } catch (e) {
-                // font missing or capture failed: the panel shows it as unavailable
-            }
-            if (tf) { try { tf.remove(); } catch (e2) {} }
-        }
-    } catch (e) {
+        doc = app.documents.addDocumentNoUI("Web");
+        done = fqp_drawPreviews(doc, text, size, res, gray, items);
+    } catch (e) {}
+    if (doc) { try { doc.closeNoUI(); } catch (e2) {} }
+    if (!done) {
+        var prev = app.documents.length ? app.activeDocument : null;
+        doc = null;
+        try {
+            doc = app.documents.add(DocumentColorSpace.RGB, 2000, 400);
+            done = fqp_drawPreviews(doc, text, size, res, gray, items);
+        } catch (e3) {}
+        if (doc) { try { doc.close(SaveOptions.DONOTSAVECHANGES); } catch (e4) {} }
+        if (prev) { try { prev.activate(); } catch (e5) {} }
     }
-    if (doc) { try { doc.close(SaveOptions.DONOTSAVECHANGES); } catch (e) {} }
-    if (prev) { try { prev.activate(); } catch (e) {} }
     app.userInteractionLevel = oldLevel;
     return "OK:" + done;
 }
 
-// PostScript name of the first selected text, or ""
+// Font of the first selected text: "OK:<key>\n<PostScript name>" or "ERR:<code>".
+// Text in several fonts gives the font of its first character. key identifies the
+// selected text (not its font), so the panel can tell whether the selection changed.
 function fqp_current() {
-    try {
-        if (app.documents.length === 0) return "";
-        var s = app.activeDocument.selection;
-        var tr = null;
-        if (s && s.typename === "TextRange") tr = s;
-        else if (s && s.length > 0) {
-            for (var i = 0; i < s.length && !tr; i++) {
-                var f = fqp_firstFrame(s[i]);
-                if (f) tr = f.textRange;
-            }
+    if (app.documents.length === 0) return "ERR:NODOC";
+    var s = app.activeDocument.selection;
+    var tr = null, frame = null;
+    if (s && s.typename === "TextRange") tr = s;
+    else {
+        if (!s || !s.length) return "ERR:NOSEL";
+        for (var i = 0; i < s.length && !frame; i++) {
+            try { frame = fqp_firstFrame(s[i]); } catch (e) {}
         }
-        if (!tr) return "";
-        return tr.characterAttributes.textFont.name;
-    } catch (e) {
-        return "";
+        if (!frame) return "ERR:NOTEXT";
+        tr = frame.textRange;
     }
+    var name = "";
+    try { name = tr.characters[0].characterAttributes.textFont.name; } catch (e2) {}
+    if (!name) {
+        // a bare text cursor or an empty text frame has no characters
+        try { name = tr.characterAttributes.textFont.name; } catch (e3) {}
+    }
+    if (!name) return "ERR:NOFONTNAME";
+    var key = "";
+    try {
+        key = frame ? String(frame.uuid) : tr.story.textFrames[0].uuid + ":" + tr.start;
+    } catch (e4) {
+        key = "font:" + name;
+    }
+    return "OK:" + key + "\n" + name;
 }

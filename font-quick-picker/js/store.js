@@ -6,7 +6,8 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 
-function tmpName(file) { return file + '.tmp-' + process.pid + '-' + Date.now(); }
+let tmpSeq = 0;
+function tmpName(file) { return file + '.tmp-' + process.pid + '-' + Date.now() + '-' + (++tmpSeq); }
 
 async function writeJSONAtomic(file, obj) {
   await fsp.mkdir(path.dirname(file), { recursive: true });
@@ -32,13 +33,33 @@ async function readJSON(file, dflt) {
   return dflt;
 }
 
+// Removes temporary files that a crash left behind (older than an hour, so a write in
+// progress in another Illustrator is not touched)
+async function cleanTmp(dir) {
+  let names = [];
+  try { names = await fsp.readdir(dir); } catch (e) { return; }
+  for (const n of names) {
+    if (!/\.json\.tmp-[\d-]+$/.test(n)) continue;
+    const p = path.join(dir, n);
+    try { if (Date.now() - (await fsp.stat(p)).mtimeMs > 36e5) await fsp.unlink(p); } catch (e) { /* gone */ }
+  }
+}
+
 function createStore(dir) {
   const at = (name) => path.join(dir, name);
+  // saves of the same file run one after another, so the last one always wins
+  const last = new Map();
+  function save(name, obj) {
+    const p = (last.get(name) || Promise.resolve()).then(() => writeJSONAtomic(at(name), obj));
+    last.set(name, p.catch(() => { /* reported to that save's caller */ }));
+    return p;
+  }
   return {
     dir,
     load: (name, dflt) => readJSON(at(name), dflt),
-    save: (name, obj) => writeJSONAtomic(at(name), obj),
+    save,
     saveSync: (name, obj) => writeJSONAtomicSync(at(name), obj),
+    cleanTmp: () => cleanTmp(dir),
   };
 }
 

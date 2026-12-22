@@ -1,6 +1,6 @@
 'use strict';
-// Usage rights shown in the vendor badge tooltip. Licences change: each entry keeps
-// its sources and the date they were checked, and the tooltip always says so.
+// Usage rights shown in the vendor badge popup. Licences change: each entry keeps
+// its sources and the date they were checked, and the popup always says so.
 // level: ok (○) | cond (△ allowed with conditions) | ng (×) | ask (？ not stated / check)
 
 const CHECKED = '2026-11-02';

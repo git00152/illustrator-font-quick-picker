@@ -9,15 +9,21 @@ function norm(s) {
     .replace(/[\s\-_・･.]/g, '');
 }
 
+// Weight abbreviations of Japanese typefaces, at the end of the style name
+// ("Pr6N DB", "R-KL"). H, EH and U are spread out so that the weights sort in order.
+const WEIGHT_ABBR = { UL: 100, EL: 200, L: 300, R: 400, N: 400, M: 500, D: 600, DB: 600, B: 700, E: 800, EB: 800, H: 850, EH: 880, UB: 900, U: 900 };
+
 function guessWeight(style) {
   const s = String(style || '').toLowerCase();
   const table = [
-    [/thin|hairline|w0|w1\b/, 100], [/extra ?light|ultra ?light|w2\b/, 200], [/light|w3\b/, 300],
-    [/medium|w5\b/, 500], [/semi ?bold|demi|w6\b/, 600], [/extra ?bold|ultra ?bold|w8\b/, 800],
+    [/thin|hairline|w0|w1\b/, 100], [/(extra|ultra)[ -]?light|w2\b/, 200],
+    [/(demi|semi)[ -]?light/, 350], [/light|w3\b/, 300],
+    [/medium|w5\b/, 500], [/semi[ -]?bold|demi|w6\b/, 600], [/(extra|ultra)[ -]?bold|w8\b/, 800],
     [/black|heavy|w9\b/, 900], [/bold|w7\b/, 700],
   ];
   for (const [re, w] of table) if (re.test(s)) return w;
-  return 400;
+  const ab = /(?:^|[\s-])([A-Z]{1,2})(?:-K[A-Z])?$/.exec(String(style || '').trim());
+  return (ab && WEIGHT_ABBR[ab[1]]) || 400;
 }
 
 // A font Illustrator lists but no font file provides is a composite font when its name
@@ -34,11 +40,13 @@ function isComposite(ps, family, m, compNames) {
 // seen from the start fall back to the file's install time (ctime).
 function buildFamilies(host, psMap, compNames, seen) {
   const fams = new Map();
-  // vendors by family name, for styles without a file of their own (named instances
-  // of a variable font have PostScript names that no file declares)
+  // vendors of variable fonts by family name: their named instances have PostScript
+  // names that no file declares. In any other family, a style without a file is not
+  // covered by the files of its siblings (it is typically activated from Adobe Fonts).
   const famVendors = new Map();
   for (const ps in psMap) {
     const m = psMap[ps];
+    if (!m.variable) continue;
     for (const n of [m.famEn, m.famJa]) {
       if (!n) continue;
       const vs = famVendors.get(n) || new Set();
@@ -67,9 +75,12 @@ function buildFamilies(host, psMap, compNames, seen) {
     // Japanese-font naming pattern, marks the family as Japanese
     if (!m && !comp) {
       if (!f.nameJa && JA_CHARS.test(qd)) f.nameJa = qd.replace(new RegExp('\\s*' + escRe(hs) + '$'), '').trim() || qd;
-      if (JA_NAME.test(hf) || JA_NAME.test(ps) || JA_CHARS.test(qd + hf + ps)) f.jis = true;
+      if (JA_NAME.test(hf) || JA_NAME.test(ps) || JA_PREFIX.test(hf) || JA_PREFIX.test(ps) || JA_CHARS.test(qd + hf + ps)) f.jis = true;
     }
-    const vs = m ? m.vendors : Array.from(famVendors.get(hf) || []);
+    let vs = m ? m.vendors : (comp ? [] : Array.from(famVendors.get(hf) || []));
+    // Adobe Fonts files are never read, so a font Illustrator lists without a font file
+    // is presumed to come from Adobe Fonts
+    if (!vs.length && !m && !comp) { vs = ['adobe']; f.vendorGuess = true; }
     for (const v of vs) if (f.vendors.indexOf(v) < 0) f.vendors.push(v);
     if (m && !f.mfr) { f.mfr = m.mfr; f.licUrl = m.licUrl; }
     f.styles.push({
@@ -78,6 +89,7 @@ function buildFamilies(host, psMap, compNames, seen) {
       nameEn: m ? (m.styEn || hs) : hs,
       weight: m ? m.weight : guessWeight(hs),
       added: addedAt(ps, m, seen),
+      vendors: vs,
       width: m ? m.width : 5,
       italic: m ? m.italic : /italic|oblique/i.test(hs),
       file: m ? m.file : null,
@@ -92,9 +104,6 @@ function buildFamilies(host, psMap, compNames, seen) {
 
   const out = [];
   for (const f of fams.values()) {
-    // Adobe Fonts files are never read, so a font Illustrator lists without any font
-    // file of its own is presumed to come from Adobe Fonts
-    if (!f.vendors.length && !f.comp) { f.vendors.push('adobe'); f.vendorGuess = true; }
     if (f.nameJa) f.jis = true;
     f.styles.sort((a, b) => (a.width - b.width) || (a.italic - b.italic) || (a.weight - b.weight));
     let def = 0, best = 1e9;
@@ -120,6 +129,18 @@ function buildFamilies(host, psMap, compNames, seen) {
   const coll = new Intl.Collator('ja');
   out.sort((a, b) => coll.compare(a.nameEn, b.nameEn));
   return out;
+}
+
+// After the families are rebuilt, keeps the weight that was chosen in each of them
+// (families are matched by PostScript name, since their keys can change).
+function carryStyles(oldFamilies, families) {
+  const chosen = new Set();
+  for (const f of oldFamilies) if (f.cur !== f.def) chosen.add(f.styles[f.cur].ps);
+  if (!chosen.size) return;
+  for (const f of families) {
+    const i = f.styles.findIndex((s) => chosen.has(s.ps));
+    if (i >= 0) f.cur = i;
+  }
 }
 
 function addedAt(ps, m, seen) {
@@ -156,6 +177,18 @@ function remapKeys(families, keyPs, keys) {
   return map;
 }
 
+// Where the style with PostScript name ps is, seen from the current list:
+// { where: 'list', index, style }, or for a family the list leaves out
+// { where: 'hidden' | 'filtered', family, style }, or null when no family has it.
+function locate(families, filtered, hiddenSet, ps) {
+  const styleOf = (f) => f.styles.findIndex((s) => s.ps === ps);
+  const index = filtered.findIndex((f) => styleOf(f) >= 0);
+  if (index >= 0) return { where: 'list', index, style: styleOf(filtered[index]) };
+  const family = families.find((f) => styleOf(f) >= 0);
+  if (!family) return null;
+  return { where: hiddenSet.has(family.key) ? 'hidden' : 'filtered', family, style: styleOf(family) };
+}
+
 // Multi-token AND match; prefix matches on display/English name rank first.
 function search(families, query, favSet) {
   const toks = String(query || '').trim().split(/\s+/).map(norm).filter(Boolean);
@@ -179,13 +212,17 @@ function search(families, query, favSet) {
 
 const JA_CHARS = /[ぁ-んァ-ヶ一-龠]/;
 // Japanese fonts without a readable file: vendor prefixes and naming conventions
-// (heuristic; "Gothic" alone is left out because Latin fonts use it too)
+// (heuristic; "Gothic" alone is left out because Latin fonts use it too, and names shared
+// with Latin fonts, such as Stick No Bills or Zen Dots, are spelled out further)
 const JA_NAME = new RegExp([
-  /^(A-OTF|A P-OTF|FOT-|AB-|TA-|VDL|DF|HG|TB|DNP|Koz|Ryo|Iwata|Jiyu|Morisawa|Hiragino|Toppan)/.source,
-  /^(Ryumin|Rodin|Seurat|Matisse|Tsukushi|BIZ ?UD|UD |Gen |Source Han|Noto (Sans|Serif) (CJK|JP)|Zen |Shippori)/.source,
-  /^(M ?PLUS|Kosugi|Sawarabi|Yu |Klee|Kaisei|Dela Gothic|Mochiy|Yusei|Hina Mincho|Otomanopee|Kiwi|Yomogi|Murecho|Yuji|Dot ?Gothic|Reggae One|RocknRoll|Stick|Train One|Potta|New Tegomin|Rampart)/.source,
+  /^(A-OTF|A P-OTF|FOT-|AB-|TA-|VDL|Koz(uka|Go|Min)|Ryo ?(Gothic|Text|Disp)|Iwata|Jiyu|Morisawa|Hiragino|Toppan)/.source,
+  /^(Ryumin|Rodin|Seurat|Matisse(?! ?ITC)|Tsukushi|BIZ ?UD|UD |Gen ?(Shin|Jyuu|Ei|Sen|Yo|Wan|Ryu)|Source Han|Noto (Sans|Serif) (CJK|JP)|Shippori)/.source,
+  /^Zen ?(Antique|Kaku|Maru|Old|Kurenaido)/.source,
+  /^(M ?PLUS|Kosugi|Sawarabi|Yu ?(Gothic|Mincho|Kyokasho)|Klee( One|-|$)|Kaisei|Dela Gothic|Mochiy|Yusei|Hina Mincho|Otomanopee|Kiwi Maru|Yomogi|Murecho|Yuji ?(Syuku|Mai|Boku|Hentaigana)|Dot ?Gothic|Reggae One|RocknRoll|Stick(-|$)|Train One|Potta One|New Tegomin|Rampart One)/.source,
   /(Pr6N?|Pr5N?|ProN|StdN)\b|Mincho|-W\d\b|\bJP\b|Japanese/.source,
 ].join('|'), 'i');
+// two- and three-letter vendor prefixes, only when followed by another capital (DFPGothic)
+const JA_PREFIX = /^(DF|HG|TB|DNP)[A-Z ]/;
 function escRe(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
 // Category filters for the tabs. 'ja' / 'en' / 'comp' are mutually exclusive.
@@ -212,16 +249,53 @@ function listGeometry(n, H, openIdx, X) {
   };
 }
 
+// ---------- theme ----------
+// Panel colors for Illustrator's background color. Illustrator has four brightness
+// levels, so the muted text, accent and badge colors are derived from the background
+// instead of being fixed per light / dark theme. Colors are [r, g, b].
+function luminance(c) {
+  const l = c.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+  return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2];
+}
+function contrast(a, b) {
+  const x = luminance(a), y = luminance(b);
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+function mix(a, b, t) { return a.map((v, i) => Math.round(v + (b[i] - v) * t)); }
+// c moved towards `to` just far enough to reach the contrast on every surface
+function reach(c, to, surfaces, ratio) {
+  for (let t = 0; t < 1; t += 0.04) {
+    const m = mix(c, to, t);
+    if (surfaces.every((s) => contrast(m, s) >= ratio)) return m;
+  }
+  return to;
+}
+function themeColors(bg) {
+  const light = bg[0] * 0.299 + bg[1] * 0.587 + bg[2] * 0.114 > 128;
+  const end = light ? [0, 0, 0] : [255, 255, 255];
+  const accent = reach([61, 139, 253], end, [bg], 3);
+  const selAlpha = light ? 0.16 : 0.22;
+  const on = [bg, mix(bg, accent, selAlpha)];   // plain and selected rows
+  return {
+    light, accent, selAlpha,
+    sub: reach(mix(bg, end, 0.4), end, on, 4.5),
+    badge: reach([224, 103, 95], end, on, 4.5),
+    mark: reach([245, 179, 1], end, on, 3),
+  };
+}
+
 // Font sources (indexer.vendorOf), shown as badges to judge whether a font may be used
 const VENDORS = {
-  adobe: { label: 'Adobe', desc: 'Adobe Fonts（Creative Cloud のライセンス）' },
-  morisawa: { label: 'モリサワ', desc: 'モリサワ（Morisawa Fonts / Passport のライセンス）' },
-  google: { label: 'Google', desc: 'Google Fonts（SIL OFL などのオープンライセンス）' },
+  adobe: { label: 'Adobe', short: 'A', desc: 'Adobe Fonts（Creative Cloud のライセンス）' },
+  morisawa: { label: 'モリサワ', short: 'モ', desc: 'モリサワ（Morisawa Fonts / Passport のライセンス）' },
+  google: { label: 'Google', short: 'G', desc: 'Google Fonts（SIL OFL などのオープンライセンス）' },
   ofl: { label: 'OFL', desc: 'オープンライセンス（SIL OFL / Apache）' },
-  adobeapp: { label: 'Ai同梱', desc: 'Adobe アプリに同梱' },
-  mac: { label: 'macOS', desc: 'macOS に同梱' },
+  adobeapp: { label: 'Ai同梱', short: 'Ai', desc: 'Adobe アプリに同梱' },
+  mac: { label: 'macOS', short: 'mac', desc: 'macOS に同梱' },
   other: { label: '他', desc: 'その他（製造元・ライセンスを確認）' },
 };
 const VENDOR_ORDER = Object.keys(VENDORS);
 
-module.exports = { norm, guessWeight, buildFamilies, markSeen, remapKeys, search, category, isComposite, listGeometry, VENDORS };
+module.exports = {
+  norm, guessWeight, buildFamilies, carryStyles, contrast, mix, themeColors, markSeen, remapKeys, locate, search, category, isComposite, listGeometry, VENDORS,
+};

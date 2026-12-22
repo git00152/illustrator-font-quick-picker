@@ -7,16 +7,18 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
+const { pathToFileURL } = require('url');
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 // font names go inside CSS strings inside HTML attributes: drop quotes and backslashes
 function cssStr(s) { return String(s).replace(/["'\\\n<>&]/g, ''); }
-function fileURL(p) { return 'file://' + encodeURI(p.split(path.sep).join('/')); }
+function fileURL(p) { return pathToFileURL(p).href; }
 
 // o: {
-//   cfg,                 settings (previewText, previewSize)
+//   cfg,                 settings (previewSize)
+//   text(),              the sample text
 //   dataDir,             panel data folder
 //   isAdobeFontsPath,    indexer.isAdobeFontsPath (those files are never read)
 //   renderInIllustrator(text, size, res, gray, items) -> Promise (host fqp_render)
@@ -34,13 +36,21 @@ function createPreview(o) {
     if (!id) { id = 'fqp' + (aliasIds.size + 1); aliasIds.set(st.ps, id); }
     return id;
   }
-  const loaded = new Map();      // alias -> { ok | failed, sys?, face?, bytes?, last }
+  const loaded = new Map();      // alias -> { ok | failed, file (when failed), sys?, face?, bytes?, last }
   const pending = new Set();
   const queue = [];
   let active = 0, visible = new Set(), loadT = null, bufBytes = 0;
   // Faces read from font files stay in memory; the cap is in bytes because one
   // Japanese font file is often 10-20MB. Faces on screen are never evicted.
   const BUF_BYTES_MAX = 160 * 1024 * 1024, CONCURRENCY = 4;
+
+  // The state of a face. A failure is dropped once the font file is known: rows can be
+  // drawn before the file scan has found the font's file.
+  function stateOf(a, st) {
+    const L = loaded.get(a);
+    if (L && L.failed && st.file && L.file !== st.file) { loaded.delete(a); return undefined; }
+    return L;
+  }
 
   function scheduleLoads(styles) {
     clearTimeout(loadT);
@@ -49,7 +59,7 @@ function createPreview(o) {
       for (const st of styles) {
         const a = aliasOf(st);
         visible.add(a);
-        const L = loaded.get(a);
+        const L = stateOf(a, st);
         if (L) { L.last = Date.now(); continue; }
         if (!pending.has(a)) { pending.add(a); queue.push(st); }
       }
@@ -88,7 +98,7 @@ function createPreview(o) {
     if (!face) {
       // last resort: the family as installed in the OS (CSS font-family plus weight/style)
       const sys = (st.fams || []).some(familyAvailable);
-      loaded.set(a, sys ? { ok: true, sys: true, last: Date.now() } : { failed: true, last: Date.now() });
+      loaded.set(a, sys ? { ok: true, sys: true, last: Date.now() } : { failed: true, file: st.file, last: Date.now() });
       return;
     }
     document.fonts.add(face);
@@ -124,8 +134,7 @@ function createPreview(o) {
       + (st.fams && st.fams.length ? ',' : '') + 'system-ui;font-weight:' + (st.weight || 400)
       + ';font-style:' + (st.italic ? 'italic' : 'normal');
   }
-  function pvClass(a) {
-    const L = loaded.get(a);
+  function pvClass(L) {
     return L && L.ok ? 'pv' : (L && L.failed ? 'pv failed' : 'pv pending');
   }
 
@@ -144,14 +153,16 @@ function createPreview(o) {
   const aiFail = new Map();    // png path -> { t, n }
   const AI_RETRY_MS = 30000;
   let aiWant = [], aiT = null, aiBusy = false, aiRetryT = null;
-  function aiText() { return (cfg.previewText || ' ').slice(0, 60); }
+  // by code point, so a character outside the BMP is never cut in half
+  function aiText() { return Array.from(o.text()).slice(0, 60).join(''); }
+  function pngSize(p) { try { return fs.statSync(p).size; } catch (e) { return 0; } }
   function aiPath(st) {
     const key = ['r3', st.ps, aiText(), cfg.previewSize, aiDpr(), aiGray()].join('\n');
     return path.join(PV_DIR, crypto.createHash('md5').update(key).digest('hex') + '.png');
   }
   function aiStatus(p) {
     let s = aiState.get(p);
-    if (!s && fs.existsSync(p)) { s = 'ok'; aiState.set(p, s); }
+    if (!s && pngSize(p) > 0) { s = 'ok'; aiState.set(p, s); }
     if (s === 'fail') {
       const f = aiFail.get(p);
       if (f && f.n < 2 && Date.now() - f.t > AI_RETRY_MS) { aiState.delete(p); s = undefined; }
@@ -193,15 +204,14 @@ function createPreview(o) {
     } catch (e) { /* treated as failures below */ }
     let failed = false;
     batch.forEach(([, p]) => {
-      let size = -1;
-      try { size = fs.statSync(p).size; } catch (e) { /* not written */ }
-      if (size >= 0) { aiState.set(p, 'ok'); aiFail.delete(p); } else {
+      const size = pngSize(p);   // 0: not written, or empty
+      if (size > 0) { aiState.set(p, 'ok'); aiFail.delete(p); } else {
         aiState.set(p, 'fail');
         const f = aiFail.get(p);
         aiFail.set(p, { t: Date.now(), n: f ? f.n + 1 : 1 });
         failed = true;
       }
-      if (size > 0) aiBytes += size;
+      aiBytes += size;
     });
     if (failed) {
       clearTimeout(aiRetryT);
@@ -273,7 +283,7 @@ function createPreview(o) {
   function html(tag, extra, st, size, pv) {
     const a = aliasOf(st);
     want.push(st);
-    const L = loaded.get(a);
+    const L = stateOf(a, st);
     if (L && L.failed) {
       const p = aiPath(st), s = aiStatus(p);
       if (s === 'ok') {
@@ -287,7 +297,7 @@ function createPreview(o) {
       return '<' + tag + ' class="pv ' + (s === 'fail' ? 'failed' : 'pending') + extra + '" style="font-size:' + size + 'px">'
         + (s === 'fail' ? 'プレビューを作成できません' : pv) + '</' + tag + '>';
     }
-    return '<' + tag + ' class="' + pvClass(a) + extra + '" style="' + pvFont(a, st) + ';font-size:' + size + 'px">' + pv + '</' + tag + '>';
+    return '<' + tag + ' class="' + pvClass(L) + extra + '" style="' + pvFont(a, st) + ';font-size:' + size + 'px">' + pv + '</' + tag + '>';
   }
   function endFrame() {
     if (want.length) scheduleLoads(want);
@@ -297,6 +307,8 @@ function createPreview(o) {
   return {
     html, beginFrame, endFrame, edited, setComposing, clearCache, pruneCache,
     resume: scheduleAi,
+    // the installed fonts changed: ask the OS again which families it has
+    fontsChanged() { famAvail.clear(); },
   };
 }
 

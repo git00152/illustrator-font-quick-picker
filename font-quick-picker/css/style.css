@@ -1,4 +1,6 @@
 :root {
+  /* --bg, --sub, --accent, --sel, --badge and --mark are set from Illustrator's
+     background color (model.themeColors); these are the values for the darkest theme */
   --bg: #323232;
   --fg: #e8e8e8;
   --sub: #9a9a9a;
@@ -6,13 +8,13 @@
   --field: rgba(0, 0, 0, .25);
   --accent: #3d8bfd;
   --sel: rgba(61, 139, 253, .22);
+  --badge: #e0675f;
+  --mark: #f5b301;
 }
 body.light {
   --fg: #1e1e1e;
-  --sub: #6b6b6b;
   --line: rgba(0, 0, 0, .1);
   --field: rgba(255, 255, 255, .7);
-  --sel: rgba(61, 139, 253, .16);
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
@@ -27,6 +29,12 @@ header { padding: 8px 8px 0; border-bottom: 1px solid var(--line); }
   flex: 0 0 28px; height: 30px; border: 1px solid var(--line); border-radius: 6px; cursor: pointer;
   background: transparent; color: var(--sub); font: inherit; padding: 0;
 }
+.tool svg { display: block; margin: auto; fill: none; stroke: currentColor; stroke-width: 1.3; }
+.tool.wide { flex-basis: 38px; }
+#view { flex: 0 0 auto; display: flex; height: 30px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+#view button { width: 27px; padding: 0; border: 0; background: transparent; color: var(--sub); font: inherit; cursor: pointer; }
+#view button.on { background: var(--field); color: var(--fg); box-shadow: inset 0 -2px 0 var(--accent); }
+button:focus-visible, #settings input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 .tool:hover, .tool.on { color: var(--fg); background: var(--field); }
 .tool:disabled { opacity: .3; cursor: default; background: transparent; }
 #q {
@@ -36,7 +44,7 @@ header { padding: 8px 8px 0; border-bottom: 1px solid var(--line); }
 #q:focus { border-color: var(--accent); }
 #tabs { display: flex; gap: 2px; margin: 6px 0; }
 #tabs button {
-  flex: 1; height: 24px; border: 0; border-radius: 4px; cursor: pointer;
+  flex: 1 1 auto; height: 24px; padding: 0 2px; white-space: nowrap; border: 0; border-radius: 4px; cursor: pointer;
   background: transparent; color: var(--sub); font: inherit;
 }
 #tabs button.on { background: var(--field); color: var(--fg); }
@@ -49,8 +57,10 @@ header { padding: 8px 8px 0; border-bottom: 1px solid var(--line); }
 #cls button.on { background: var(--field); color: var(--fg); border-color: var(--accent); }
 #settings label.check { display: flex; align-items: center; gap: 6px; }
 #settings .field { display: grid; gap: 2px; color: var(--sub); }
-.pv-row { display: flex; gap: 4px; }
+.pv-row { display: flex; align-items: center; gap: 4px; }
+#btn-pv-reset { align-self: stretch; }
 .pv-row input { flex: 1; min-width: 0; }
+#pv-size-n { flex: 0 0 34px; text-align: right; color: var(--fg); }
 #btn-pv-reset {
   flex: 0 0 auto; padding: 0 8px; border-radius: 4px; border: 1px solid var(--line);
   background: var(--field); color: var(--fg); font: inherit; cursor: pointer;
@@ -68,17 +78,19 @@ header { padding: 8px 8px 0; border-bottom: 1px solid var(--line); }
 #list { flex: 1; overflow-y: auto; position: relative; outline: none; }
 #spacer { width: 1px; }
 #rows { position: absolute; inset: 0 0 auto 0; }
+#empty { position: absolute; inset: 0 0 auto 0; margin: 0; padding: 32px 24px; color: var(--sub); text-align: center; line-height: 1.7; }
 .row {
   position: absolute; left: 0; right: 0; padding: 4px 10px;
   border-bottom: 1px solid var(--line); cursor: default; overflow: hidden;
 }
 .row.sel { background: var(--sel); box-shadow: inset 3px 0 0 var(--accent); }
 .meta { display: flex; align-items: center; gap: 6px; height: 18px; white-space: nowrap; }
-.star { color: var(--sub); opacity: .35; cursor: pointer; }
-.star.on { color: #f5b301; opacity: 1; }
+.star { color: var(--sub); opacity: .55; cursor: pointer; }
+.star.on { color: var(--mark); opacity: 1; }
 .titles { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; overflow: hidden; }
 .name { flex: 0 1 auto; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
-.sub { flex: 0 1 auto; min-width: 0; color: var(--sub); overflow: hidden; text-overflow: ellipsis; }
+/* the English name gives way first, so the main name keeps its width */
+.sub { flex: 0 1000 auto; min-width: 0; color: var(--sub); overflow: hidden; text-overflow: ellipsis; }
 .tagcol { flex: 0 0 68px; display: flex; justify-content: center; }
 .cls { flex: 0 0 auto; padding: 0 5px; border: 1px solid var(--line); border-radius: 8px; color: var(--sub); font-size: 10px; line-height: 14px; }
 .hide { flex: 0 0 auto; color: var(--sub); cursor: pointer; padding: 0 2px; visibility: hidden; }
@@ -86,13 +98,23 @@ header { padding: 8px 8px 0; border-bottom: 1px solid var(--line); }
 .hide:hover { color: var(--fg); }
 .style { flex: 0 0 clamp(56px, 26%, 130px); min-width: 0; color: var(--sub); display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
 .st-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* narrow panel (the default width included): the name comes first */
+@media (max-width: 420px) {
+  .sub { display: none; }
+  .tagcol { flex-basis: auto; }
+  .tagcol:empty { display: none; }
+  .style { flex: 0 1 auto; max-width: 28%; }
+}
 @media (max-width: 320px) { .tagcol { display: none; } }
 .style b { cursor: pointer; padding: 0 3px; font-weight: 400; }
 .style b:hover { color: var(--fg); }
 .style i { font-style: normal; opacity: .6; }
 .pv { white-space: nowrap; overflow: hidden; text-overflow: clip; line-height: 1.3; }
 .pv.pending { opacity: .18; }
-.pv.failed { opacity: .4; font-style: italic; }
+.pv.failed { opacity: .75; font-style: italic; }
+footer .act { display: flex; }
+footer .act span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+footer button { flex: 0 0 auto; margin-left: 8px; padding: 0 6px; border: 1px solid var(--sub); border-radius: 4px; background: transparent; color: var(--fg); font: inherit; line-height: 1.3; cursor: pointer; }
 footer {
   padding: 4px 8px; color: var(--sub); border-top: 1px solid var(--line);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -117,25 +139,42 @@ footer {
 /* font source badges */
 .vd {
   flex: 0 0 auto; padding: 0 4px; border-radius: 3px; font-size: 10px; line-height: 14px;
-  font-weight: 600; color: #fff; cursor: help;
+  font-weight: 600; color: #fff; cursor: pointer;
 }
 .vd-adobe { background: #d7373f; }
 .vd-morisawa { background: #4b5fc9; }
-.vd-google, .vd-ofl { background: #2a8f55; }
-.vd-adobeapp { background: transparent; color: #e0675f; box-shadow: inset 0 0 0 1px #e0675f; }
-.vd-mac { background: #7a7a7a; }
+.vd-google, .vd-ofl { background: #237a48; }
+.vd-adobeapp { background: transparent; color: var(--badge); box-shadow: inset 0 0 0 1px var(--badge); }
+.vd-mac { background: #666; }
 .vd-other, .vd-none { background: transparent; color: var(--sub); box-shadow: inset 0 0 0 1px var(--sub); }
-.vd.multi { outline: 1px dashed #f5b301; outline-offset: 1px; }
+.vd.multi { outline: 1px dashed var(--mark); outline-offset: 1px; }
 
-/* rights tooltip on vendor badges */
+/* short source names in a narrow panel */
+.vd .sh { display: none; }
+@media (max-width: 420px) { .vd .lg { display: none; } .vd .sh { display: inline; } }
+#tip .vd .lg { display: inline; }
+#tip .vd .sh { display: none; }
+/* the popup is dark in every theme, so its outlined badges do not use the theme's colors */
+#tip .vd-adobeapp { color: #ff9d96; box-shadow: inset 0 0 0 1px #ff9d96; }
+#tip .vd-other, #tip .vd-none { color: #bdbdbd; box-shadow: inset 0 0 0 1px #bdbdbd; }
+
+/* rights popup of the vendor badges */
 #tip {
   position: fixed; z-index: 10; padding: 10px 12px; border-radius: 8px;
   background: #1f1f1f; color: #e8e8e8; border: 1px solid rgba(255, 255, 255, .12);
   box-shadow: 0 6px 24px rgba(0, 0, 0, .45); font-size: 11px; line-height: 1.5;
-  max-height: calc(100vh - 16px); overflow-y: auto;
+  overflow-y: auto;
 }
 #tip[hidden] { display: none; }
-.tip-head { display: flex; align-items: center; gap: 6px; font-size: 12px; margin-bottom: 4px; }
+.tip-head {
+  position: sticky; top: -10px; margin: -10px -12px 4px; padding: 8px 8px 6px 12px;
+  display: flex; align-items: center; gap: 6px; font-size: 12px; background: #1f1f1f;
+}
+.tip-close {
+  flex: 0 0 22px; height: 22px; margin-left: auto; padding: 0; border: 0; border-radius: 4px;
+  background: transparent; color: #bdbdbd; font: inherit; font-size: 16px; line-height: 1; cursor: pointer;
+}
+.tip-close:hover { background: rgba(255, 255, 255, .12); color: #fff; }
 .tip-sum { color: #bdbdbd; margin-bottom: 6px; }
 .tip-warn { margin: 4px 0 6px; padding: 5px 7px; border-radius: 4px; background: rgba(245, 179, 1, .14); color: #f5c542; }
 .tip-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }

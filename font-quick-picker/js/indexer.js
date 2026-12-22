@@ -7,7 +7,9 @@ const path = require('path');
 const os = require('os');
 const store = require('./store.js');
 
-const INDEX_VERSION = 4;   // 2: Latin classification (cls), 3: vendor/licence fields, 4: no Adobe Fonts files
+// 2: Latin classification (cls), 3: vendor/licence fields, 4: no Adobe Fonts files,
+// 5: variable (fvar), linked files, mono by whole word
+const INDEX_VERSION = 5;
 const FONT_EXT = new Set(['.otf', '.ttf', '.ttc', '.otc']);
 // 0 copyright, 1/2/16/17 family/style, 4 full name, 6 PostScript, 8 manufacturer, 13/14 licence text/URL
 const WANT_IDS = new Set([0, 1, 2, 4, 6, 8, 13, 14, 16, 17]);
@@ -52,8 +54,10 @@ function defaultScanDirs() {
 // Latin classification from OS/2 sFamilyClass, then PANOSE, then the name.
 // Returns serif | sans | slab | script | mono | display | symbol | ''
 function classify(fc, pan, name) {
-  const n = String(name || '').toLowerCase();
-  if (/mono|code|courier|consol/.test(n) || (pan[0] === 2 && pan[3] === 9)) return 'mono';
+  // "JetBrainsMono" -> "jetbrains mono", so words can be matched whole ("Monotype" and
+  // "Barcode" are not monospaced)
+  const n = String(name || '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
+  if (/\bmono\b|monospac|\bcode\b|courier|consol/.test(n) || (pan[0] === 2 && pan[3] === 9)) return 'mono';
   if (fc === 5) return 'slab';
   if (fc >= 1 && fc <= 7) return 'serif';
   if (fc === 8) return 'sans';
@@ -90,16 +94,28 @@ function isAdobeFontsPath(p) {
   return /[\\/](CoreSync|livetype)([\\/]|$)/i.test(p);
 }
 
-async function walk(dir, out, depth, topFilter) {
-  if (isAdobeFontsPath(dir)) return;
+// Links are followed (fonts are often linked from a synced folder), but only after their
+// real path has passed isAdobeFontsPath. seen: folders already walked, which ends loops.
+async function walk(dir, out, depth, topFilter, seen) {
+  if (isAdobeFontsPath(dir) || seen.has(dir)) return;
+  seen.add(dir);
   let ents;
   try { ents = await fsp.readdir(dir, { withFileTypes: true }); } catch (e) { return; }
   for (const e of ents) {
-    const p = path.join(dir, e.name);
-    if (e.isDirectory()) {
-      if (depth < 8 && (!topFilter || topFilter(e.name))) await walk(p, out, depth + 1, null);
-    } else if (e.isFile()) {
-      const ext = path.extname(e.name).toLowerCase();
+    let p = path.join(dir, e.name), isDir = e.isDirectory(), isFile = e.isFile();
+    if (e.isSymbolicLink()) {
+      try {
+        p = await fsp.realpath(p);
+        if (isAdobeFontsPath(p)) continue;
+        const st = await fsp.stat(p);
+        isDir = st.isDirectory();
+        isFile = st.isFile();
+      } catch (err) { continue; }   // broken link
+    }
+    if (isDir) {
+      if (depth < 8 && (!topFilter || topFilter(e.name))) await walk(p, out, depth + 1, null, seen);
+    } else if (isFile) {
+      const ext = path.extname(p).toLowerCase();
       if (FONT_EXT.has(ext)) out.push(p);
     }
   }
@@ -216,14 +232,16 @@ async function parseFace(fh, off) {
     styEn: pick(names, 17, 'en') || pick(names, 2, 'en'),
     styJa: pick(names, 17, 'ja') || pick(names, 2, 'ja'),
     weight, width, italic, jis,
+    variable: !!tables.fvar,
     cls: classify(fc, pan, famEn + ' ' + ps),
     ...licenceInfo(names),
   };
 }
 
+// Faces in a font file; [] when it is not a font. Throws when the file cannot be read,
+// so that a passing error is not cached as "no fonts in here".
 async function parseFile(file) {
-  let fh;
-  try { fh = await fsp.open(file, 'r'); } catch (e) { return []; }
+  const fh = await fsp.open(file, 'r');
   try {
     const head = await readAt(fh, 0, 12);
     if (head.length < 12) return [];
@@ -243,7 +261,9 @@ async function parseFile(file) {
       try {
         const f = await parseFace(fh, offsets[i]);
         if (f) { f.index = i; out.push(f); }
-      } catch (e) { /* broken face: skip */ }
+      } catch (e) {
+        if (e.syscall) throw e;   // read error, not a broken face
+      }
     }
     return out;
   } finally {
@@ -268,24 +288,29 @@ async function loadCachedIndex() {
 }
 
 // Incremental: files with unchanged size+mtime reuse cached faces.
+// opts.retryEmpty: parse files again that had no usable face (manual re-scan)
 async function buildIndex(opts) {
   opts = opts || {};
   await fsp.mkdir(dataDir(), { recursive: true });
   const old = await loadCachedIndex();
   const roots = defaultScanDirs().concat(opts.extraDirs || []);
-  const files = [];
+  const files = [], seen = new Set();
   for (const r of roots) {
+    let real;
+    try { real = await fsp.realpath(r); } catch (e) { continue; }   // no such folder
+    if (isAdobeFontsPath(real)) continue;
     const filt = path.basename(r) === 'AssetsV2' ? (n) => n.indexOf('com_apple_MobileAsset_Font') === 0 : null;
-    await walk(r, files, 0, filt);
+    await walk(r, files, 0, filt, seen);
+    seen.add(real);
   }
   const uniq = Array.from(new Set(files));
   const next = {};
-  let done = 0, parsed = 0;
+  let done = 0, parsed = 0, changed = false;
   await pool(uniq, 16, async (f) => {
     try {
       const st = await fsp.stat(f);
       const o = old[f];
-      if (o && o.size === st.size && o.mtime === st.mtimeMs) {
+      if (o && o.size === st.size && o.mtime === st.mtimeMs && !(opts.retryEmpty && !o.faces.length)) {
         next[f] = o;
       } else {
         next[f] = { size: st.size, mtime: st.mtimeMs, faces: await parseFile(f) };
@@ -293,12 +318,15 @@ async function buildIndex(opts) {
       }
       // Install time: copying keeps the font's own mtime/birthtime, but ctime
       // changes when the file is put into the folder.
-      next[f].added = st.ctimeMs;
-    } catch (e) { /* unreadable: skip */ }
+      if (next[f].added !== st.ctimeMs) { next[f].added = st.ctimeMs; changed = true; }
+    } catch (e) { /* unreadable now: left out, so the next scan tries again */ }
     done++;
     if (opts.onProgress && done % 100 === 0) opts.onProgress(done, uniq.length);
   });
-  await store.writeJSONAtomic(cacheFile(), { version: INDEX_VERSION, files: next });
+  // the index is large: write it only when something in it changed
+  if (parsed || changed || Object.keys(old).length !== Object.keys(next).length) {
+    await store.writeJSONAtomic(cacheFile(), { version: INDEX_VERSION, files: next });
+  }
   return { files: next, total: uniq.length, parsed };
 }
 
@@ -345,7 +373,7 @@ function licenceInfo(names) {
 // Where the font comes from, judged from its location and its own licence fields.
 // adobe | morisawa | google | ofl | mac | adobeapp | other
 function vendorOf(file, f) {
-  const p = file.split(path.sep).join('/');
+  const p = file.split(path.sep).join('/').replace(/^\/System\/Volumes\/Data\//, '/');
   if (f.lic === 'typekit') return 'adobe';
   if (f.lic === 'mpcd' || /\/MorisawaFonts\//.test(p)) return 'morisawa';
   if (/^\/System\/Library\//.test(p)) return 'mac';
